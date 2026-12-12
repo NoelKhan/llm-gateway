@@ -33,7 +33,7 @@ FAILED=0
 stage_preflight() {
   [ -n "${GO:-}" ] || { echo "Go not found: install it or put Self-made's pinned toolchain in .local-ci/tools/go"; return 1; }
   "$GO" version || return 1
-  echo "GOCACHE=$GOCACHE"
+  echo "GOCACHE=$("$GO" env GOCACHE)"
   "$GO" mod download && "$GO" mod verify
 }
 
