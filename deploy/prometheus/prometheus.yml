@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 10s
+scrape_configs:
+  - job_name: llm-gateway
+    # The gateway runs on the host, next to Ollama. Start it with listen: 0.0.0.0:8088
+    # (or LLM_GATEWAY_LISTEN) so the container can reach it.
+    static_configs:
+      - targets: ['host.docker.internal:8088']

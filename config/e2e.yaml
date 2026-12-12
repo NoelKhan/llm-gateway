@@ -1,0 +1,14 @@
+# Used by ci/e2e.sh against the fake backend (cmd/fake-ollama).
+listen: 127.0.0.1:18088
+backends:
+  fake: http://127.0.0.1:18434
+default_backend: fake
+default_ttft_timeout: 2s
+breaker: { failures: 2, cooldown: 60s }
+cache: { max_entries: 100, ttl: 1h }
+routes:
+  - model: demo
+    targets:
+      - { backend: fake, model: slow, ttft_timeout: 500ms }
+      - { backend: fake, model: broken }
+      - { backend: fake, model: fast }
