@@ -281,6 +281,7 @@ func (g *Gateway) handleLLM(endpoint, path string) http.HandlerFunc {
 			att, err := g.try(ctx, t, path, body, timeout)
 			if err != nil {
 				if ctx.Err() != nil { // the client left; not the backend's fault
+					g.breaker.Abandon(name)
 					rec.code = 499
 					return
 				}
@@ -295,7 +296,7 @@ func (g *Gateway) handleLLM(endpoint, path string) http.HandlerFunc {
 			}
 			rec.target = name
 			g.relay(w, att, relayInfo{
-				target: t, fallback: i > 0, cacheable: cacheable, ckey: ckey,
+				ctx: ctx, target: t, fallback: i > 0, cacheable: cacheable, ckey: ckey,
 				reqBytes: len(raw), key: key, start: start, rec: rec,
 			})
 			return
@@ -419,6 +420,7 @@ func (g *Gateway) try(ctx context.Context, t Target, path string, body []byte, t
 }
 
 type relayInfo struct {
+	ctx       context.Context // the client's request; done when the client hangs up
 	target    Target
 	fallback  bool
 	cacheable bool
@@ -490,11 +492,17 @@ func (g *Gateway) relay(w http.ResponseWriter, att *attempt, ri relayInfo) {
 	obs.finish()
 	end := time.Now()
 
-	if readErr != nil {
+	switch {
+	case readErr != nil && ri.ctx != nil && ri.ctx.Err() != nil:
+		// The client hung up, which cancels the upstream read. That says nothing about
+		// the target, so it must neither count as a mid-stream break nor trip the breaker.
+		g.breaker.Abandon(name)
+		g.Log.Info("client left mid-stream", "target", name)
+	case readErr != nil:
 		g.breaker.Failure(name)
 		g.m.UpstreamErrors.WithLabelValues(name, "mid_stream").Inc()
 		g.Log.Warn("stream broke after first byte; no fallback possible", "target", name, "err", readErr)
-	} else {
+	default:
 		g.breaker.Success(name)
 	}
 	g.m.BreakerState.WithLabelValues(name).Set(float64(g.breaker.State(name)))

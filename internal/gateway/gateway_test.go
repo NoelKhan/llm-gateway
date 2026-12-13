@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -212,6 +213,48 @@ func TestNoFallbackAfterFirstByte(t *testing.T) {
 	}
 	if h.fake.CallsFor("backup") != 0 {
 		t.Fatal("must not fall back after the first byte was sent")
+	}
+}
+
+// A client that hangs up mid-stream cancels the upstream read. Found by llm-gameday's first
+// drill: it was counted as a mid_stream break and, three times over, opened the circuit.
+func TestClientHangupIsNotAnUpstreamFailure(t *testing.T) {
+	h := newHarness(t, nil)
+	h.fake.Set("primary", fakeollama.Behaviour{Tokens: []string{"a", "b", "c", "d"}, ChunkDelay: 200 * time.Millisecond})
+	for i := 0; i < 3; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, h.srv.URL+"/v1/chat/completions", strings.NewReader(streamBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+h.key)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 64)
+		_, _ = resp.Body.Read(buf) // the first chunk arrived; now hang up
+		cancel()
+		_ = resp.Body.Close()
+	}
+	metrics := func() string {
+		resp, err := http.Get(h.srv.URL + "/metrics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(metrics(), "gateway_in_flight_requests 0") && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if m := metrics(); strings.Contains(m, `reason="mid_stream"`) {
+		t.Fatal("a client hang-up was counted as a mid_stream break: the client left, the backend did not fail")
+	}
+	h.fake.Set("primary", fakeollama.Behaviour{Tokens: []string{"ok"}})
+	resp, _ := h.post("/v1/chat/completions", streamBody)
+	if got := resp.Header.Get("X-Gateway-Target"); got != "fake/primary" {
+		t.Fatalf("served by %q: hang-ups must not open the primary's circuit", got)
 	}
 }
 

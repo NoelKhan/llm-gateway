@@ -66,6 +66,14 @@ func (b *Breaker) Success(name string) {
 	s.failures, s.trial = 0, false
 }
 
+// Abandon ends a half-open trial that told us nothing about the target (the
+// client left), so the next request may try again. Counts are unchanged.
+func (b *Breaker) Abandon(name string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.get(name).trial = false
+}
+
 // Failure counts a failure and opens the circuit at the threshold.
 func (b *Breaker) Failure(name string) {
 	b.mu.Lock()
