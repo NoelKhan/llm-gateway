@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,14 +28,34 @@ type Behaviour struct {
 type Server struct {
 	mu         sync.Mutex
 	behaviours map[string]Behaviour
+	answers    map[string]string // model + "\x00" + prompt -> recorded answer
+	strict     bool
 	Calls      atomic.Int64
 	perModel   map[string]int
 }
 
 // New returns a fake with default behaviour for every model.
 func New() *Server {
-	return &Server{behaviours: map[string]Behaviour{}, perModel: map[string]int{}}
+	return &Server{behaviours: map[string]Behaviour{}, answers: map[string]string{}, perModel: map[string]int{}}
 }
+
+// SetAnswer serves a recorded answer when this model gets this prompt (the last user message,
+// or the prompt of /api/generate). Used to replay the cassettes in replay/.
+func (s *Server) SetAnswer(model, prompt, answer string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answers[model+"\x00"+prompt] = answer
+}
+
+// Strict makes chat and generate requests with no recorded answer (and no scripted behaviour)
+// fail with 404, as Ollama does for a model it does not have, instead of saying "Hello world".
+func (s *Server) Strict(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.strict = on
+}
+
+var words = regexp.MustCompile(`\s*\S+`)
 
 // Set scripts the behaviour for a model name.
 func (s *Server) Set(model string, b Behaviour) {
@@ -51,10 +72,23 @@ func (s *Server) CallsFor(model string) int {
 }
 
 func (s *Server) behaviour(model string) Behaviour {
+	return s.behaviourFor(request{Model: model})
+}
+
+func (s *Server) behaviourFor(req request) Behaviour {
+	model := req.Model
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.perModel[model]++
-	b := s.behaviours[model]
+	b, scripted := s.behaviours[model]
+	if a, ok := s.answers[model+"\x00"+req.prompt()]; ok && len(b.Tokens) == 0 && b.Status == 0 {
+		b.Tokens = words.FindAllString(a, -1)
+		if len(b.Tokens) == 0 {
+			b.Tokens = []string{""}
+		}
+	} else if s.strict && !scripted && (req.Prompt != "" || len(req.Messages) > 0) {
+		b.Status = http.StatusNotFound
+	}
 	if len(b.Tokens) == 0 {
 		b.Tokens = []string{"Hello", " world"}
 	}
@@ -96,10 +130,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type request struct {
 	Model    string `json:"model"`
 	Stream   *bool  `json:"stream"`
+	Prompt   string `json:"prompt"`
 	Messages []struct {
+		Role    string `json:"role"`
 		Content string `json:"content"`
 	} `json:"messages"`
 	Input any `json:"input"`
+}
+
+// prompt is what a recorded answer is keyed by: the last user message, or /api/generate's prompt.
+func (r request) prompt() string {
+	for i := len(r.Messages) - 1; i >= 0; i-- {
+		if r.Messages[i].Role == "user" || r.Messages[i].Role == "" {
+			return r.Messages[i].Content
+		}
+	}
+	return r.Prompt
 }
 
 func sleep(r *http.Request, d time.Duration) bool {
@@ -121,7 +167,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	b := s.behaviour(req.Model)
+	b := s.behaviourFor(req)
 	if !sleep(r, b.HeaderDelay) {
 		return
 	}
@@ -217,7 +263,7 @@ func (s *Server) native(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	b := s.behaviour(req.Model)
+	b := s.behaviourFor(req)
 	if !sleep(r, b.HeaderDelay) {
 		return
 	}

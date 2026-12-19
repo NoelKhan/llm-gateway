@@ -1,0 +1,107 @@
+# Build the gateway binaries (ci/release.sh: static, -trimpath, reproducible), write a Syft SBOM
+# (SPDX and CycloneDX), and attach two signed attestations to every binary: SLSA build provenance
+# and the SBOM. Then verify both with `gh attestation verify`, as a user would.
+#
+#   gh attestation verify llm-gateway-linux-amd64 -R NoelKhan/llm-gateway
+#   gh attestation verify llm-gateway-linux-amd64 -R NoelKhan/llm-gateway \
+#     --predicate-type https://spdx.dev/Document/v2.3
+#
+# Runs only on the public repo (public Actions minutes are free; the private monorepo never runs
+# it). No `schedule` trigger: that event has no repository object, so the guard would pass.
+name: release-attest
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-attest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  attest:
+    name: Build, SBOM, provenance
+    if: github.repository_owner == 'NoelKhan' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the release binaries
+        run: bash ci/release.sh dist
+      - name: SBOM (SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/llm-gateway.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: SBOM (CycloneDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: dist/llm-gateway.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Check the SBOM lists the Go modules
+        run: |
+          python3 - dist/llm-gateway.spdx.json <<'PY'
+          import json, sys
+          doc = json.load(open(sys.argv[1]))
+          names = {p["name"] for p in doc["packages"]}
+          for want in ("github.com/prometheus/client_golang", "modernc.org/sqlite", "gopkg.in/yaml.v3"):
+              assert want in names, f"SBOM is missing {want}"
+          print(f"SBOM: {len(names)} packages")
+          PY
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/llm-gateway-*
+      - name: Attest the SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: dist/llm-gateway-*
+          sbom-path: dist/llm-gateway.spdx.json
+      - name: Verify the attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for f in dist/llm-gateway-*; do
+            case "$f" in *.json) continue ;; esac
+            gh attestation verify "$f" -R "$GITHUB_REPOSITORY" >/dev/null
+            gh attestation verify "$f" -R "$GITHUB_REPOSITORY" --predicate-type https://spdx.dev/Document/v2.3 >/dev/null
+            echo "verified provenance and SBOM for $f"
+          done
+      - name: Summary
+        run: |
+          {
+            echo "## Release binaries"
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+            echo
+            echo "Rebuild locally with the same Go version (go.mod) and compare: \`ci/release.sh\`."
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llm-gateway-release
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error

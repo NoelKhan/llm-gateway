@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2329  # stage_* functions are called indirectly
 # llm-gateway local CI. Usage: ci/run.sh [--fast]   (STAGES=a,b to pick stages)
-#   full : preflight, static, unit, e2e, live, compose (live/compose skip without Ollama/Docker)
-#   fast : preflight, static, unit; no network, no model, no ports beyond test loopback
+#   full : preflight, static, reproducible, unit, eval, e2e, live, eval_live, compose (live, eval_live
+#          and compose skip without Ollama/Docker)
+#   fast : preflight, static, reproducible, unit, eval; no network, no model, only loopback ports
+#   eval : the replay set through the real binaries and production routes, gated on --min-score
+#          (fake backend serving recorded answers); eval_live runs the same gate on Ollama
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 ROOT=$PWD
@@ -17,9 +20,9 @@ done
 if [ -n "${STAGES:-}" ]; then
   IFS=',' read -r -a RUN_STAGES <<<"$STAGES"
 elif [ "$FAST" = 1 ]; then
-  RUN_STAGES=(preflight static unit)
+  RUN_STAGES=(preflight static reproducible unit eval)
 else
-  RUN_STAGES=(preflight static unit e2e live compose)
+  RUN_STAGES=(preflight static reproducible unit eval e2e live eval_live compose)
 fi
 
 RUN_ID="$(date +%Y%m%d-%H%M%S)"
@@ -47,11 +50,24 @@ stage_static() {
   "$GO" build -o "$ROOT/.data/bin/" ./cmd/... && echo "built: $(ls "$ROOT/.data/bin")"
 }
 
+# The release binaries are reproducible: two clean builds give the same SHA-256 (see ci/release.sh).
+stage_reproducible() {
+  "$ROOT/ci/release.sh" "$OUT/dist-a" >/dev/null || return 1
+  "$ROOT/ci/release.sh" "$OUT/dist-b" >/dev/null || return 1
+  diff "$OUT/dist-a/SHA256SUMS" "$OUT/dist-b/SHA256SUMS" || { echo "release build is not reproducible"; return 1; }
+  cat "$OUT/dist-a/SHA256SUMS"
+  rm -rf "$OUT/dist-a" "$OUT/dist-b"
+}
+
 stage_unit() {
   "$GO" test -race -count=1 -coverprofile="$OUT/cover.out" ./... || return 1
   "$GO" tool cover -func="$OUT/cover.out" | tail -n 1
 }
 
+# The answer-quality floor for every route in config/gateway.yaml (ci/eval.sh).
+EVAL_MIN_SCORE=${EVAL_MIN_SCORE:-0.9}
+stage_eval() { "$ROOT/ci/eval.sh" "$OUT" --min-score "$EVAL_MIN_SCORE"; }
+stage_eval_live() { "$ROOT/ci/eval.sh" "$OUT" --live --min-score "$EVAL_MIN_SCORE"; }
 stage_e2e() { "$ROOT/ci/e2e.sh" "$OUT"; }
 stage_live() { "$ROOT/ci/live.sh" "$OUT"; }
 
