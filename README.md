@@ -62,13 +62,24 @@ Code: `internal/gateway` (config, store, breaker, cache, observer, metrics, gate
 - preflight: Go and `go mod verify`
 - static: `gofmt -l`, `go vet`, golangci-lint and shellcheck when installed, then build
 - unit: `go test -race` against the fake SSE/NDJSON backend; this covers fallback timing, no fallback after the first byte, truncated streams, caching and budgets
+- reproducible: builds the release binaries twice (`ci/release.sh`) and compares SHA-256 sums
+- eval: 10 fixed prompts through every route in `config/gateway.yaml`, answered from recordings of the real models (`replay/cassettes/`); fails when a route scores under 0.9 or sends traffic to a model with no recording
 - e2e: the real binaries against `fake-ollama` with curl
-- live: real Ollama; skips when Ollama is not running
+- live and eval_live: real Ollama; skip when Ollama is not running
 - compose: `docker compose config`; skips without Docker
 
 Reports go to `.data/ci/<run>/report.md`.
 
+## Operating it
+
+- **Runbooks**, one per SLO, linked from the alerts: [docs/runbooks/](docs/runbooks/).
+- **Signed builds:** on the public repo, `release-attest.yml` builds the binaries, writes SPDX and CycloneDX SBOMs, and attests provenance. Check one with `gh attestation verify <binary> -R NoelKhan/llm-gateway`.
+- **Changing a route or model:** record the replay set again with `ci/eval.sh <out dir> --record`.
+- **Readiness review:** [llm-prr's review of this gateway](https://github.com/NoelKhan/llm-prr/blob/main/reviews/llm-gateway/review.md).
+
 ## Honest limits
+
+- The eval set is 10 short prompts. It catches a wrong or broken route, not a subtle drop in quality.
 
 - Token counts come from the upstream's usage block or Ollama's eval counts. When a stream has neither, the gateway estimates one token per content chunk and four request bytes per prompt token.
 - Budgets are soft (checked at admission). Usage is written per request to SQLite. That is fine for one machine, not for a fleet of gateways.

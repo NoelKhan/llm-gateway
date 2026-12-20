@@ -42,7 +42,7 @@ stage_preflight() {
 
 stage_static() {
   local unformatted
-  unformatted=$(gofmt -l .) || return 1
+  unformatted=$(gofmt -l cmd internal) || return 1
   if [ -n "$unformatted" ]; then echo "gofmt needed:"; echo "$unformatted"; return 1; fi
   "$GO" vet ./... || return 1
   if command -v golangci-lint >/dev/null; then golangci-lint run ./... || return 1; else echo "golangci-lint not installed; skipped"; fi

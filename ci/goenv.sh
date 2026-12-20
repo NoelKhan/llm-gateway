@@ -32,7 +32,7 @@ if [ -n "$_lgw_cache_base" ] && ! (mkdir -p "$_lgw_cache_base/gocache" && touch 
 fi
 if [ -n "$_lgw_cache_base" ]; then
   export GOPATH="${GOPATH_OVERRIDE:-$_lgw_cache_base/gopath}" GOCACHE="$_lgw_cache_base/gocache" GOMODCACHE="$_lgw_cache_base/gomodcache"
-elif [ -z "${CI:-}" ]; then  # on hosted CI keep setup-go's cache paths
+elif [ -z "${CI:-}" ] && [ -z "${GOMODCACHE:-}" ]; then  # keep a parent script's or hosted CI's paths
   export GOPATH="$_lgw_root/.data/go/path" GOCACHE="$_lgw_root/.data/go/cache" GOMODCACHE="$_lgw_root/.data/go/mod"
 fi
 export GOFLAGS="${GOFLAGS:--modcacherw}" GOTOOLCHAIN="${GOTOOLCHAIN:-local}"

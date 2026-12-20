@@ -41,7 +41,7 @@ echo "routes:  $ROUTES"
 echo "targets: $TARGETS"
 
 pids=()
-cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; }
+cleanup() { [ ${#pids[@]} -eq 0 ] || kill "${pids[@]}" 2>/dev/null; wait 2>/dev/null; }
 trap cleanup EXIT
 wait_up() { for _ in $(seq 100); do curl -fs "$1" >/dev/null 2>&1 && return 0; sleep 0.1; done; echo "FAIL: $1 did not come up"; exit 1; }
 
@@ -57,11 +57,13 @@ else
   export LLM_GATEWAY_OLLAMA_URL=$OLLAMA
 fi
 
-# The production config, with its own database and port.
-cfg="$OUT/eval-gateway.yaml"
-{ echo "db: $OUT/eval.sqlite"; grep -v '^db:' config/gateway.yaml; } >"$cfg"
+# The production config, with its own database and port. Each mode starts from a fresh database, so
+# a run can be repeated into the same OUT_DIR.
+rm -f "$OUT/eval-$MODE.sqlite"*
+cfg="$OUT/eval-$MODE-gateway.yaml"
+{ echo "db: $OUT/eval-$MODE.sqlite"; grep -v '^db:' config/gateway.yaml; } >"$cfg"
 KEY=$("$BIN/llm-gateway" keys add -config "$cfg" -name eval) || { echo "FAIL: keys add"; exit 1; }
-LLM_GATEWAY_LISTEN=$GW "$BIN/llm-gateway" serve -config "$cfg" >"$OUT/eval-gateway.log" 2>&1 & pids+=($!)
+LLM_GATEWAY_LISTEN=$GW "$BIN/llm-gateway" serve -config "$cfg" >"$OUT/eval-$MODE-gateway.log" 2>&1 & pids+=($!)
 wait_up "http://$GW/healthz"
 
 if [ "$MODE" = record ]; then
