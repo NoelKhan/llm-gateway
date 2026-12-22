@@ -10,10 +10,18 @@ is `gateway_upstream_errors_total{reason="mid_stream"}` over all `gateway_reques
 already 200 and it cannot fall back to another target. A user who sees half an answer is failed,
 but the availability SLO counts a success. Only this SLO sees it.
 
-**What a page means:** at 99%, a page needs more than 14.4% of the last hour's responses cut. In
-llm-gameday's `flaky-stream` drill a per-connection byte cap that cut about one response in six did
-**not** page quickly once the windows held a full hour of history; it pages only after roughly 54
-minutes. A page is a lot of broken answers, not a blip.
+**What a page means:** one of three things, all of them a lot of broken answers and not a blip:
+
+| Windows   | Cut share needed | Pages after about                                             |
+| --------- | ---------------- | ------------------------------------------------------------- |
+| 15 m, 5 m | over 20%         | 11 minutes with one stream in three cut, 5 with every one cut |
+| 1 h, 5 m  | over 14.4%       | 54 minutes with one stream in six cut                         |
+| 6 h, 30 m | over 6%          | 3.6 hours with one stream in ten cut                          |
+
+The 15 m pair is on this SLO only, and also needs at least 10 cut streams in the 15 minutes. Below
+about 0.06 requests a second it is slower or silent, and the other two pairs page as before. A single
+restart that cuts every open stream should not page; about three minutes of nothing but cut streams
+will. slo-compiler's `docs/fast-page-tier.md` has the numbers.
 
 ## 1. Confirm and scope (2 minutes)
 
@@ -21,6 +29,9 @@ minutes. A page is a lot of broken answers, not a blip.
 # cut ratio now, per target
 sum by (target) (rate(gateway_upstream_errors_total{job="llm-gateway",reason="mid_stream"}[5m]))
   / scalar(sum(rate(gateway_requests_total{job="llm-gateway"}[5m])))
+
+# how many streams were cut in the last 15 minutes? (the 15 m pair needs 10)
+sum(increase(gateway_upstream_errors_total{job="llm-gateway",reason="mid_stream"}[15m]))
 
 # is the breaker opening? (it needs 3 consecutive failures, so spread-out cuts rarely open it)
 gateway_breaker_state{job="llm-gateway"}
@@ -53,4 +64,5 @@ connection adds to the same byte count.
 
 - Clients see cut answers as a stream that ends without `[DONE]` (or `"done": true`). Ask the app
   owners whether their clients retried; this is the user-facing impact for the postmortem.
-- The page clears once the 5 m window is clean; the 30 m pair can keep it firing longer.
+- The page clears once the 5 m window is clean; the 30 m pair can keep it firing longer. A page from
+  the 15 m pair on a short fault clears within about 5 minutes of the fix.
