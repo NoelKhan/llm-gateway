@@ -64,5 +64,8 @@ connection adds to the same byte count.
 
 - Clients see cut answers as a stream that ends without `[DONE]` (or `"done": true`). Ask the app
   owners whether their clients retried; this is the user-facing impact for the postmortem.
-- The page clears once the 5 m window is clean; the 30 m pair can keep it firing longer. A page from
-  the 15 m pair on a short fault clears within about 5 minutes of the fix.
+- **A cleared page is not proof of recovery.** It clears when the 5 m cut share falls to 20% or below
+  (14.4% if the 1 h pair is firing too), not when cuts stop; the 30 m pair can keep it firing longer. A
+  partial fix can clear it with one stream in eight still cut, and at low traffic it can clear and fire
+  again by chance. Close only when the cut ratio in step 1 is back to its normal level, about zero.
+- A page from the 15 m pair on a short fault clears within about 5 minutes of the fix.
