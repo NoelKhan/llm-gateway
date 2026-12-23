@@ -237,7 +237,7 @@ func TestErrorCountersStartAtZero(t *testing.T) {
 	}
 	m := h.metrics() // before any request, as after a restart
 	for _, target := range []string{"fake/primary", "fake/backup", "dead/primary"} {
-		for _, reason := range []string{"connect", "ttft_timeout", "mid_stream"} {
+		for _, reason := range []string{"connect", "ttft_timeout", "mid_stream", "status_429", "status_500", "status_502", "status_503", "status_504"} {
 			if want := series(target, reason, 0); !strings.Contains(m, want) {
 				t.Errorf("missing before the first request: %s", want)
 			}

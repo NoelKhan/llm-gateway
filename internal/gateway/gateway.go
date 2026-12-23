@@ -64,7 +64,7 @@ func New(cfg Config, store *Store, reg *prometheus.Registry) (*Gateway, error) {
 	}
 	for _, r := range cfg.Routes {
 		for _, t := range r.Targets {
-			g.m.startErrorsAtZero(t.Name(), "connect", "ttft_timeout", "mid_stream")
+			g.m.startErrorsAtZero(t.Name(), configuredReasons...)
 		}
 	}
 	g.mux.HandleFunc("POST /v1/chat/completions", g.handleLLM("chat", "/v1/chat/completions"))

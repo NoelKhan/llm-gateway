@@ -67,6 +67,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	return m
 }
 
+// configuredReasons are the failures exported at zero for every target in a route: all that reasonOf
+// returns, with the status codes a backend or a proxy in front of it usually sends. Any other
+// status_<code> still starts at its first failure.
+var configuredReasons = []string{
+	"connect", "ttft_timeout", "mid_stream",
+	"status_429", "status_500", "status_502", "status_503", "status_504",
+}
+
 // startErrorsAtZero exports a target's error counters before its first error. Prometheus cannot see
 // an increase in a series that has just appeared, so a counter that starts at its first failure hides
 // that failure, and any other before the next scrape, from the alerts.
