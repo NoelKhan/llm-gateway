@@ -66,3 +66,12 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }
+
+// startErrorsAtZero exports a target's error counters before its first error. Prometheus cannot see
+// an increase in a series that has just appeared, so a counter that starts at its first failure hides
+// that failure, and any other before the next scrape, from the alerts.
+func (m *Metrics) startErrorsAtZero(target string, reasons ...string) {
+	for _, r := range reasons {
+		m.UpstreamErrors.WithLabelValues(target, r)
+	}
+}

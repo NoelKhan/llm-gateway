@@ -62,6 +62,11 @@ func New(cfg Config, store *Store, reg *prometheus.Registry) (*Gateway, error) {
 		tracer:  otel.Tracer("llm-gateway"),
 		Log:     slog.New(slog.NewJSONHandler(io.Discard, nil)),
 	}
+	for _, r := range cfg.Routes {
+		for _, t := range r.Targets {
+			g.m.startErrorsAtZero(t.Name(), "connect", "ttft_timeout", "mid_stream")
+		}
+	}
 	g.mux.HandleFunc("POST /v1/chat/completions", g.handleLLM("chat", "/v1/chat/completions"))
 	g.mux.HandleFunc("POST /v1/embeddings", g.handleLLM("embeddings", "/v1/embeddings"))
 	g.mux.HandleFunc("GET /v1/models", g.handleModels)
@@ -437,6 +442,7 @@ func (g *Gateway) relay(w http.ResponseWriter, att *attempt, ri relayInfo) {
 	defer att.cancel()
 	defer func() { _ = att.resp.Body.Close() }()
 	name := ri.target.Name()
+	g.m.startErrorsAtZero(name, "mid_stream") // for a target New could not know: a model with no route
 	status := att.resp.StatusCode
 	ct := att.resp.Header.Get("Content-Type")
 	format := formatOf(ct)

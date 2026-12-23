@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -102,6 +103,17 @@ func (h *harness) postKey(key, path, body string) (*http.Response, string) {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body) // a truncated stream ends with an error; keep what arrived
 	return resp, string(b)
+}
+
+func (h *harness) metrics() string {
+	h.t.Helper()
+	resp, err := http.Get(h.srv.URL + "/metrics")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return string(b)
 }
 
 const streamBody = `{"model":"chat","stream":true,"messages":[{"role":"user","content":"hi there"}]}`
@@ -216,6 +228,36 @@ func TestNoFallbackAfterFirstByte(t *testing.T) {
 	}
 }
 
+// Prometheus cannot see an increase in a series that has just appeared, so a counter that starts at
+// its first failure hides that failure from the alerts. Found by llm-gameday (its finding 12).
+func TestErrorCountersStartAtZero(t *testing.T) {
+	h := newHarness(t, nil)
+	series := func(target, reason string, v int) string {
+		return fmt.Sprintf("gateway_upstream_errors_total{reason=%q,target=%q} %d\n", reason, target, v)
+	}
+	m := h.metrics() // before any request, as after a restart
+	for _, target := range []string{"fake/primary", "fake/backup", "dead/primary"} {
+		for _, reason := range []string{"connect", "ttft_timeout", "mid_stream"} {
+			if want := series(target, reason, 0); !strings.Contains(m, want) {
+				t.Errorf("missing before the first request: %s", want)
+			}
+		}
+	}
+
+	h.fake.Set("primary", fakeollama.Behaviour{Tokens: []string{"a", "b", "c"}, DropAfter: 1})
+	h.post("/v1/chat/completions", streamBody)
+	if want := series("fake/primary", "mid_stream", 1); !strings.Contains(h.metrics(), want) {
+		t.Errorf("after one cut stream, want %s", want)
+	}
+
+	// A model with no route gets its target from the request, so its counter can only start then.
+	h.fake.Set("unrouted", fakeollama.Behaviour{Tokens: []string{"ok"}})
+	h.post("/v1/chat/completions", strings.Replace(streamBody, `"chat"`, `"unrouted"`, 1))
+	if want := series("fake/unrouted", "mid_stream", 0); !strings.Contains(h.metrics(), want) {
+		t.Errorf("after one good stream from an unrouted model, want %s", want)
+	}
+}
+
 // A client that hangs up mid-stream cancels the upstream read. Found by llm-gameday's first
 // drill: it was counted as a mid_stream break and, three times over, opened the circuit.
 func TestClientHangupIsNotAnUpstreamFailure(t *testing.T) {
@@ -235,20 +277,12 @@ func TestClientHangupIsNotAnUpstreamFailure(t *testing.T) {
 		cancel()
 		_ = resp.Body.Close()
 	}
-	metrics := func() string {
-		resp, err := http.Get(h.srv.URL + "/metrics")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		return string(b)
-	}
+	metrics := h.metrics
 	deadline := time.Now().Add(3 * time.Second)
 	for !strings.Contains(metrics(), "gateway_in_flight_requests 0") && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if m := metrics(); strings.Contains(m, `reason="mid_stream"`) {
+	if m := metrics(); !strings.Contains(m, `gateway_upstream_errors_total{reason="mid_stream",target="fake/primary"} 0`) {
 		t.Fatal("a client hang-up was counted as a mid_stream break: the client left, the backend did not fail")
 	}
 	h.fake.Set("primary", fakeollama.Behaviour{Tokens: []string{"ok"}})
